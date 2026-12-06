@@ -11,6 +11,7 @@ import { authOptions } from "~/server/auth";
 import { db } from "~/server/db";
 import { getUploadSubdir, safeJoin } from "~/server/storage";
 import { ensureThumb } from "~/server/thumbs";
+import { isHeicPath } from "~/server/heic";
 
 export const config = { api: { bodyParser: false } };
 
@@ -83,7 +84,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       width = (swap ? meta.height : meta.width) ?? null;
       height = (swap ? meta.width : meta.height) ?? null;
       thumbRel = path.join(userPath, ".thumbs", `${id}.webp`); // generated after the response, see ensureThumb below
-    } catch { thumbRel = null; /* e.g. HEIC without libheif: original still served */ }
+    } catch {
+      // iPhone HEIC: sharp cannot read it, but the server converts it (libheif) in the background after the reply.
+      thumbRel = isHeicPath(filename) ? path.join(userPath, ".thumbs", `${id}.webp`) : null;
+    }
   }
 
   const category = isVideo ? "VIDEO" : mime === "image/png" && !hasMake ? "SCREENSHOT" : "PHOTO";

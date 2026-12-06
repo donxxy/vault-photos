@@ -5,6 +5,7 @@ import { promisify } from "util";
 import sharp from "sharp";
 import { db } from "./db";
 import { safeJoin } from "./storage";
+import { HeicToolMissing, heicPreview, heicThumbnail, isHeicPath } from "./heic";
 
 const execFileAsync = promisify(execFile);
 
@@ -18,6 +19,12 @@ let running = 0;
 const waiting: (() => void)[] = [];
 const inflight = new Map<string, Promise<boolean>>();
 const failed = new Set<string>();
+let warnedHeic = false;
+const warnHeic = () => {
+  if (warnedHeic) return;
+  warnedHeic = true;
+  console.warn("[volta] No HEIC decoder found, so iPhone HEIC photos have no thumbnails. Install it: sudo apt install libheif-examples");
+};
 
 async function acquire() {
   if (running < MAX_JOBS) { running++; return; }
@@ -49,17 +56,28 @@ async function make(m: ThumbSrc): Promise<boolean> {
   try {
     await fsp.mkdir(path.dirname(out), { recursive: true });
     const source = safeJoin(m.relPath);
-    const image = m.category === "VIDEO" ? await videoFrame(source) : source;
-    const buf = await sharp(image, { sequentialRead: true, failOn: "none" })
-      .rotate()
-      .resize({ height: 360, withoutEnlargement: true })
-      .webp({ quality: 78, effort: 3 })
-      .toBuffer();
+    let buf: Buffer;
+    try {
+      const image = m.category === "VIDEO" ? await videoFrame(source) : source;
+      buf = await sharp(image, { sequentialRead: true, failOn: "none" })
+        .rotate()
+        .resize({ height: 360, withoutEnlargement: true })
+        .webp({ quality: 78, effort: 3 })
+        .toBuffer();
+    } catch (e) {
+      if (m.category === "VIDEO" || !isHeicPath(m.relPath)) throw e;
+      const heic = await heicThumbnail(source);
+      buf = heic.webp;
+      if (heic.width && heic.height)
+        await db.media.update({ where: { id: m.id }, data: { width: heic.width, height: heic.height } }).catch(() => undefined);
+    }
     const tmp = `${out}.tmp`;
     await fsp.writeFile(tmp, buf);
     await fsp.rename(tmp, out); // atomic: readers never see a half-written thumbnail
     return true;
-  } catch {
+  } catch (e) {
+    if (e instanceof HeicToolMissing) { warnHeic(); return false; }
+    if (isHeicPath(m.relPath)) failed.add(m.id);
     // Unsupported media should not be retried on every grid render.
     await db.media.update({ where: { id: m.id }, data: { thumbRel: null } }).catch(() => undefined);
     return false;
@@ -75,6 +93,42 @@ export function ensureThumb(m: ThumbSrc) {
   if (!p) {
     p = make(m).then((ok) => { if (!ok && m.category === "VIDEO") failed.add(m.id); return ok; }).finally(() => inflight.delete(m.id));
     inflight.set(m.id, p);
+  }
+  return p;
+}
+
+type PreviewSrc = { id: string; relPath: string; previewRel: string };
+const previewInflight = new Map<string, Promise<boolean>>();
+
+/** Where the viewer preview of a HEIC photo is kept (next to the thumbnails). */
+export const previewRelFor = (relPath: string, id: string) =>
+  path.join(path.dirname(path.dirname(path.dirname(relPath))), ".thumbs", `${id}.preview.jpg`);
+
+async function makePreview(m: PreviewSrc): Promise<boolean> {
+  const out = safeJoin(m.previewRel);
+  if (await fsp.stat(out).then(() => true, () => false)) return true;
+  await acquire();
+  try {
+    await fsp.mkdir(path.dirname(out), { recursive: true });
+    const buf = await heicPreview(safeJoin(m.relPath));
+    const tmp = `${out}.tmp`;
+    await fsp.writeFile(tmp, buf);
+    await fsp.rename(tmp, out);
+    return true;
+  } catch (e) {
+    if (e instanceof HeicToolMissing) warnHeic();
+    return false;
+  } finally {
+    release();
+  }
+}
+
+/** Screen-size JPEG of a HEIC photo for the viewer, built once and shared by concurrent requests. */
+export function ensurePreview(m: PreviewSrc) {
+  let p = previewInflight.get(m.id);
+  if (!p) {
+    p = makePreview(m).finally(() => previewInflight.delete(m.id));
+    previewInflight.set(m.id, p);
   }
   return p;
 }

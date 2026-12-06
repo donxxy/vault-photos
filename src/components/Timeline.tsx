@@ -10,10 +10,10 @@ const STEPS_WIDE = [110, 160, 220, 300, 360];
 const DEFAULT_STEP = 2;
 const STORE = "volta-grid-zoom";
 
-function layoutRows(items: MediaItem[], width: number, target: number) {
+function layoutRows(items: MediaItem[], width: number, target: number, shape: Record<string, number>) {
   const rows: { items: MediaItem[]; h: number }[] = [];
   let cur: MediaItem[] = [], sum = 0;
-  const ar = (m: MediaItem) => (m.width && m.height ? m.width / m.height : 1.5);
+  const ar = (m: MediaItem) => (m.width && m.height ? m.width / m.height : shape[m.id] ?? 1.5);
   for (const it of items) {
     cur.push(it); sum += ar(it);
     if (sum * target + GAP * (cur.length - 1) >= width) {
@@ -36,6 +36,8 @@ export function Timeline({ items, selected, onToggle, onOpen }: Props) {
   const [width, setWidth] = useState(0);
   const [pill, setPill] = useState<{ label: string; top: number } | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>();
+  // Photos/videos whose size the server does not know yet are shaped by their thumbnail once it loads.
+  const [shape, setShape] = useState<Record<string, number>>({});
   const groups = useMemo(() => groupByDate(items), [items]);
   const indexOf = useMemo(() => new Map(items.map((m, i) => [m.id, i])), [items]);
   const selecting = selected.size > 0;
@@ -107,10 +109,10 @@ export function Timeline({ items, selected, onToggle, onOpen }: Props) {
             <span className="text-xs text-neutral-500">{g.sub && `${g.sub} · `}{g.items.length} item{g.items.length > 1 ? "s" : ""}</span>
           </h2>
           <div style={{ display: "flex", flexDirection: "column", gap: GAP }}>
-            {layoutRows(g.items, width - 24, target).map((row, r) => (
+            {layoutRows(g.items, width - 24, target, shape).map((row, r) => (
               <div key={r} style={{ display: "flex", gap: GAP }}>
                 {row.items.map((m) => {
-                  const ar = m.width && m.height ? m.width / m.height : 1.5;
+                  const ar = m.width && m.height ? m.width / m.height : shape[m.id] ?? 1.5;
                   const on = selected.has(m.id);
                   return (
                     <div key={m.id} className="group relative overflow-hidden bg-neutral-100 dark:bg-neutral-800"
@@ -119,6 +121,10 @@ export function Timeline({ items, selected, onToggle, onOpen }: Props) {
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={`/api/media/${m.id}?thumb=1`} alt="" loading="lazy" draggable={false}
                           className={`h-full w-full object-cover transition-transform ${on ? "scale-90 rounded-lg" : ""}`}
+                          onLoad={(e) => {
+                            const i = e.currentTarget;
+                            if (!m.width && i.naturalWidth && i.naturalHeight) setShape((s) => (s[m.id] ? s : { ...s, [m.id]: i.naturalWidth / i.naturalHeight }));
+                          }}
                           onError={(e) => { (e.target as HTMLImageElement).style.opacity = "0"; }} />
                       </button>
                       <button aria-label={on ? "Deselect" : "Select"} aria-pressed={on} onClick={() => onToggle(m.id)}

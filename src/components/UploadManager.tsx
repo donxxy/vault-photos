@@ -61,6 +61,38 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const startedAt = useRef(0);
+  // When the phone prepares selected files (iPhone: "Preparing…"), show that Volta is waiting rather than stuck.
+  const [waiting, setWaiting] = useState(false);
+  const picking = useRef(false);
+  const waitTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const stopWaiting = useCallback(() => {
+    picking.current = false;
+    waitTimers.current.forEach(clearTimeout);
+    waitTimers.current = [];
+    setWaiting(false);
+  }, []);
+  const beginPick = useCallback(() => { stopWaiting(); picking.current = true; }, [stopWaiting]);
+  const ios = useMemo(
+    () => typeof navigator !== "undefined" && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform))),
+    [],
+  );
+
+  useEffect(() => {
+    const closed = () => {
+      if (!picking.current || document.visibilityState === "hidden") return;
+      waitTimers.current.push(setTimeout(() => { if (picking.current) setWaiting(true); }, 700));
+      waitTimers.current.push(setTimeout(stopWaiting, 180_000));
+    };
+    window.addEventListener("focus", closed);
+    document.addEventListener("visibilitychange", closed);
+    const inputs = [fileInput.current, folderInput.current];
+    for (const i of inputs) i?.addEventListener("cancel", stopWaiting);
+    return () => {
+      window.removeEventListener("focus", closed);
+      document.removeEventListener("visibilitychange", closed);
+      for (const i of inputs) i?.removeEventListener("cancel", stopWaiting);
+    };
+  }, [stopWaiting]);
 
   // Reloading the library re-queries thousands of rows, so do it once when the whole batch is finished.
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -164,7 +196,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   }, [enqueue, auth]);
 
   // Stable identity: otherwise every progress tick re-renders every page that calls useUploader().
-  const ctx = useMemo<Ctx>(() => ({ pickFiles: () => fileInput.current?.click(), pickFolder: () => folderInput.current?.click(), enqueue: (f) => void enqueue(f) }), [enqueue]);
+  const ctx = useMemo<Ctx>(() => ({ pickFiles: () => { beginPick(); fileInput.current?.click(); }, pickFolder: () => { beginPick(); folderInput.current?.click(); }, enqueue: (f) => void enqueue(f) }), [enqueue, beginPick]);
 
   const list = items.current;
   const active = list.filter((i) => ["hashing", "queued", "uploading"].includes(i.status));
@@ -190,10 +222,23 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     <UploadCtx.Provider value={ctx}>
       {children}
       <input ref={fileInput} type="file" multiple accept="image/*,video/*,.heic,.heif,.dng,.arw,.cr2,.nef" hidden
-        onChange={(e) => { void enqueue([...(e.target.files ?? [])]); e.target.value = ""; }} />
+        onChange={(e) => { stopWaiting(); void enqueue([...(e.target.files ?? [])]); e.target.value = ""; }} />
       {/* @ts-expect-error webkitdirectory is non-standard */}
       <input ref={folderInput} type="file" webkitdirectory="" multiple hidden
-        onChange={(e) => { void enqueue([...(e.target.files ?? [])]); e.target.value = ""; }} />
+        onChange={(e) => { stopWaiting(); void enqueue([...(e.target.files ?? [])]); e.target.value = ""; }} />
+
+      {waiting && (
+        <div role="status" className="fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-50 mx-auto flex max-w-sm items-start gap-3 rounded-xl border border-neutral-200 bg-white p-4 shadow-xl dark:border-neutral-700 dark:bg-neutral-900 md:inset-x-auto md:bottom-4 md:right-4 md:mx-0">
+          <span aria-hidden className="mt-0.5 h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-brand border-t-transparent" />
+          <div className="text-sm">
+            <p className="font-medium">Getting your photos from this device…</p>
+            <p className="mt-0.5 text-xs text-neutral-500">
+              Uploading starts as soon as your phone hands them over. Big batches and long videos take a moment.
+              {ios && " Tip: in the photo picker, try Options → Format → Current to skip conversion."}
+            </p>
+          </div>
+        </div>
+      )}
 
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[60] grid place-items-center bg-blue-600/10 backdrop-blur-[1px]">

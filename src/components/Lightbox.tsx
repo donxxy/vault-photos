@@ -29,6 +29,8 @@ export function Lightbox({ items, index, onIndex, onClose, onFavorite, onTrash }
 
   if (!m) return null;
   const src = `/api/media/${m.id}`;
+  // iPhone photos (HEIC) are shown through a JPEG preview so Chrome and Android can display them too
+  const heic = m.category !== "VIDEO" && (/\.(heic|heif)$/i.test(m.filename) || /hei[cf]/i.test(m.mime));
   const btn = "rounded-full p-2.5 text-white/90 hover:bg-white/15";
   const rows: [string, string][] = [
     ["File", m.filename], ["Taken", `${fmtFull(new Date(m.takenAt))}`],
@@ -56,7 +58,7 @@ export function Lightbox({ items, index, onIndex, onClose, onFavorite, onTrash }
             <video key={m.id} src={src} controls autoPlay className="max-h-full max-w-full" />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
-            <img key={m.id} src={src} alt={m.filename} onClick={() => setZoom(!zoom)}
+            <img key={m.id} src={heic ? `${src}?preview=1` : src} alt={m.filename} onClick={() => setZoom(!zoom)}
               className={zoom ? "max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain"} />
           )}
           {index > 0 && <button aria-label="Previous" className={`${btn} absolute left-3 top-1/2 -translate-y-1/2 bg-black/40`} onClick={() => onIndex(index - 1)}><Ic.Chevron dir="left" /></button>}
