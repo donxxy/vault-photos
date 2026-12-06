@@ -19,6 +19,10 @@ const RAW = /\.(heic|heif|dng|arw|cr2|nef|raw)$/i;
 /** One file per request: PUT /api/upload  (headers: x-filename, x-last-modified; body: raw bytes). */
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "PUT") return res.status(405).end();
+  // Node drops any request that takes longer than 5 minutes to arrive. A multi-GB video from a phone on
+  // Wi-Fi can need longer, so lift that limit (the connection still ends if the phone stops sending).
+  const httpServer = (req.socket as unknown as { server?: { requestTimeout?: number } }).server;
+  if (httpServer && httpServer.requestTimeout !== 0) httpServer.requestTimeout = 0;
   const session = await getServerSession(req, res, authOptions);
   if (!session?.user?.id) return res.status(401).json({ error: "Not signed in" });
   const user = await db.user.findUnique({ where: { id: session.user.id } });

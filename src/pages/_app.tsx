@@ -2,6 +2,7 @@ import type { AppProps } from "next/app";
 import Head from "next/head";
 import { useEffect } from "react";
 import { SessionProvider } from "next-auth/react";
+import { UploadProvider } from "~/components/UploadManager";
 import { api } from "~/utils/api";
 import "~/styles/globals.css";
 
@@ -27,7 +28,10 @@ function App({ Component, pageProps: { session, ...pageProps } }: AppProps) {
         <link rel="manifest" href="/manifest.webmanifest" />
         <script dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem("theme")==="dark")document.documentElement.classList.add("dark")}catch(e){}` }} />
       </Head>
-      <Component {...pageProps} />
+      {/* One upload queue for the whole app, so switching pages never hides or drops running uploads */}
+      <UploadProvider>
+        <Component {...pageProps} />
+      </UploadProvider>
     </SessionProvider>
   );
 }

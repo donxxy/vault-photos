@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSession } from "next-auth/react";
 import { api } from "~/utils/api";
 import { fmtBytes, fmtDuration, fmtUploaded } from "~/utils/format";
 import { Chevron, Close } from "./icons";
@@ -6,7 +7,7 @@ import { Chevron, Close } from "./icons";
 type Status = "hashing" | "queued" | "uploading" | "done" | "duplicate" | "error";
 type Up = {
   id: number; name: string; file: File; size: number; sent: number; status: Status;
-  speed: number; hash?: string; finishedAt?: Date; thumb?: boolean; error?: string;
+  speed: number; hash?: string; finishedAt?: Date; thumb?: boolean; error?: string; tries?: number;
 };
 type Ctx = { pickFiles: () => void; pickFolder: () => void; enqueue: (f: File[]) => void };
 const UploadCtx = createContext<Ctx>({ pickFiles() {}, pickFolder() {}, enqueue() {} });
@@ -15,6 +16,7 @@ export const useUploader = () => useContext(UploadCtx);
 const OK = (f: File) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(heic|heif|dng|arw|cr2|nef|raw)$/i.test(f.name);
 const MAX_PARALLEL = 3;
 const MAX_HASH_BYTES = 24 * 1024 * 1024; // photos are hashed here to skip re-uploads; bigger files (videos) are de-duplicated by the server instead
+const MAX_RETRIES = 2; // a dropped Wi-Fi / mobile-data connection is retried automatically (the server skips files it already has)
 const MAX_LISTED = 60; // rows drawn in the queue panel; the rest are still uploaded and counted
 
 async function sha256(file: File) {
@@ -43,6 +45,7 @@ async function filesFromDrop(dt: DataTransfer) {
 
 export function UploadProvider({ children }: { children: ReactNode }) {
   const utils = api.useContext();
+  const { status: auth } = useSession();
   const items = useRef<Up[]>([]);
   const nextId = useRef(1);
   const [, setTick] = useState(0);
@@ -121,7 +124,16 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         finish(r.duplicate ? "duplicate" : "done", { thumb: r.thumb });
       } catch { finish("error", { error: "Upload failed" }); }
     };
-    xhr.onerror = () => finish("error", { error: "Network error" });
+    // Phones lose the connection now and then: wait a moment and try again before giving up.
+    const retryOrFail = (why: string) => {
+      const n = (it.tries ?? 0) + 1;
+      if (n > MAX_RETRIES) return finish("error", { error: why });
+      Object.assign(it, { tries: n, status: "queued" as Status, sent: 0, speed: 0 });
+      bump();
+      setTimeout(pump, 1500 * n);
+    };
+    xhr.onerror = () => retryOrFail("Network error");
+    xhr.ontimeout = () => retryOrFail("Timed out");
     xhr.send(it.file);
   }
 
@@ -136,7 +148,10 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     pump(); // uploads start immediately instead of waiting for the whole batch to be read and hashed
   }, [pump]);
 
+  const retryFailed = () => { for (const i of items.current) if (i.status === "error") Object.assign(i, { status: "queued" as Status, tries: 0, sent: 0, error: undefined }); pump(); };
+
   useEffect(() => {
+    if (auth !== "authenticated") return; // no drag-and-drop uploads on the sign-in page
     const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } };
     const leave = (e: DragEvent) => { if (!e.relatedTarget) setDragging(false); };
     const drop = async (e: DragEvent) => {
@@ -146,7 +161,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("dragover", over); window.addEventListener("dragleave", leave); window.addEventListener("drop", drop);
     return () => { window.removeEventListener("dragover", over); window.removeEventListener("dragleave", leave); window.removeEventListener("drop", drop); };
-  }, [enqueue]);
+  }, [enqueue, auth]);
 
   // Stable identity: otherwise every progress tick re-renders every page that calls useUploader().
   const ctx = useMemo<Ctx>(() => ({ pickFiles: () => fileInput.current?.click(), pickFolder: () => folderInput.current?.click(), enqueue: (f) => void enqueue(f) }), [enqueue]);
@@ -160,6 +175,16 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const pct = total ? Math.min(100, Math.round((sent / total) * 100)) : 100;
   const eta = speed > 0 ? (total - sent) / speed : Infinity;
   const done = list.filter((i) => i.status === "done" || i.status === "duplicate").length;
+  const failed = list.filter((i) => i.status === "error").length;
+  const hasActive = active.length > 0;
+
+  // Warn before closing the tab while uploads are still running (desktop browsers).
+  useEffect(() => {
+    if (!hasActive) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasActive]);
 
   return (
     <UploadCtx.Provider value={ctx}>
@@ -177,12 +202,13 @@ export function UploadProvider({ children }: { children: ReactNode }) {
       )}
 
       {list.length > 0 && !dismissed && (
-        <section aria-label="Upload queue" className="fixed bottom-4 right-4 z-50 w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
+        <section aria-label="Upload queue" className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-50 w-[min(24rem,calc(100vw-2rem))] md:bottom-4 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900">
           <header className="flex items-center gap-2 bg-neutral-50 px-4 py-3 dark:bg-neutral-800">
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium">{active.length ? `Uploading ${active.length} item${active.length > 1 ? "s" : ""}` : `${done} upload${done !== 1 ? "s" : ""} complete`}</p>
+              <p className="text-sm font-medium">{active.length ? `Uploading ${active.length} item${active.length > 1 ? "s" : ""}` : `${done} upload${done !== 1 ? "s" : ""} complete${failed ? ` · ${failed} failed` : ""}`}</p>
               {active.length > 0 && <p className="text-xs text-neutral-500">{pct}% · {fmtBytes(speed)}/s · ETA {fmtDuration(eta)}</p>}
             </div>
+            {failed > 0 && !active.length && <button onClick={retryFailed} className="rounded-full px-3 py-1 text-xs font-medium text-brand hover:bg-blue-50 dark:hover:bg-blue-950">Retry failed</button>}
             <button aria-label={open ? "Collapse" : "Expand"} onClick={() => setOpen(!open)} className="rounded-full p-1 hover:bg-black/5 dark:hover:bg-white/10"><Chevron dir={open ? "down" : "up"} /></button>
             {!active.length && <button aria-label="Dismiss" onClick={() => { items.current = []; setDismissed(true); }} className="rounded-full p-1 hover:bg-black/5 dark:hover:bg-white/10"><Close /></button>}
           </header>

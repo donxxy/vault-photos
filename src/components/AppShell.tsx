@@ -6,7 +6,7 @@ import { api } from "~/utils/api";
 import { fmtBytes } from "~/utils/format";
 import { Logo } from "./Logo";
 import * as Ic from "./icons";
-import { UploadProvider, useUploader } from "./UploadManager";
+import { useUploader } from "./UploadManager";
 
 type Ctx = { v?: string; p: string; tab?: string; album?: string };
 const NAV = [
@@ -104,7 +104,7 @@ export function AppShell({ children, headerOverride }: { children: ReactNode; he
   const moreActive = moreItems.some((n) => n.match(ctx));
 
   return (
-    <UploadProvider>
+    <>
       <div className="flex min-h-screen">
         <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-neutral-200 dark:border-neutral-800 md:flex">
           <Link href="/" className="flex h-16 items-center gap-3 px-5 text-lg font-medium"><Logo /> Volta</Link>
@@ -178,6 +178,6 @@ export function AppShell({ children, headerOverride }: { children: ReactNode; he
           </div>
         </div>
       )}
-    </UploadProvider>
+    </>
   );
 }
