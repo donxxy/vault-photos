@@ -61,7 +61,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   let takenAt = new Date(Number(req.headers["x-last-modified"]) || Date.now());
   let lat: number | null = null, lng: number | null = null, camera: string | null = null, hasMake = false;
 
-  if (!isVideo) {
+  if (isVideo) {
+    thumbRel = path.join(userPath, ".thumbs", `${id}.webp`);
+  } else {
     try {
       // Only the blocks we use: skipping XMP/ICC/maker notes makes parsing much cheaper on big photos.
       const ex = await exifr.parse(tmp, {
@@ -105,7 +107,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     throw e;
   }
 
-  // Reply now; the thumbnail is built in the background through a small queue (and on demand if the grid asks first).
-  if (thumbRel) void ensureThumb({ id, relPath: rel, thumbRel });
+  // Reply now; thumbnails are built in the background through a small queue (and on demand if the grid asks first).
+  if (thumbRel) void ensureThumb({ id, relPath: rel, thumbRel, category });
   res.json({ id: m.id, duplicate: false });
 }

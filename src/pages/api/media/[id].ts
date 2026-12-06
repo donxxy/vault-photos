@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { getServerSession } from "next-auth";
 import fs from "fs";
 import fsp from "fs/promises";
+import path from "path";
 import { authOptions } from "~/server/auth";
 import { findViewable, safeJoin } from "~/server/storage";
 import { readUnlocked } from "~/server/unlock";
@@ -15,15 +16,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!found) return res.status(404).end();
   const m = found.media;
 
-  let thumb = req.query.thumb === "1" && !!m.thumbRel;
+  const wantsThumb = req.query.thumb === "1";
+  const thumbRel = m.thumbRel ?? (m.category === "VIDEO"
+    ? path.join(path.dirname(path.dirname(path.dirname(m.relPath))), ".thumbs", `${m.id}.webp`)
+    : null);
+  let thumb = wantsThumb && !!thumbRel;
   let file: string;
   try {
     if (thumb) {
       // Uploads reply before the thumbnail exists; if the grid asks first, wait for the queued job (or run it now).
-      const ok = await ensureThumb({ id: m.id, relPath: m.relPath, thumbRel: m.thumbRel! });
+      const ok = await ensureThumb({ id: m.id, relPath: m.relPath, thumbRel: thumbRel!, category: m.category });
       thumb = ok;
     }
-    file = safeJoin(thumb ? m.thumbRel! : m.relPath);
+    if (wantsThumb && m.category === "VIDEO" && !thumb) return res.status(404).end();
+    file = safeJoin(thumb ? thumbRel! : m.relPath);
   } catch { return res.status(400).end(); }
   const stat = await fsp.stat(file).catch(() => null);
   if (!stat) return res.status(404).end();
